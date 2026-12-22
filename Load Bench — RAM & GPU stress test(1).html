@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Load Bench — RAM & GPU stress test</title>
+<meta name="claude:search" content="A hardware benchmarking tool for testing how a machine handles heavy memory and GPU load together. A gear icon in the corner opens settings for RAM target and GPU intensity; a single central button starts and stops combined load at those settings, with live allocation and FPS stats. Looks like a minimal dark control panel with one big round button in the middle.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{
+  --bg:#0d1012; --panel:#15191c; --line:#262b2f;
+  --text:#e7ebe8; --dim:#8a938d;
+  --accent:#4fd1a5; --warn:#e0a33e; --danger:#e05f4f;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light){
+  :root:not([data-theme="dark"]){
+    --bg:#f3f5f3; --panel:#ffffff; --line:#dde3df;
+    --text:#14191a; --dim:#5c655f;
+  }
+}
+*{box-sizing:border-box;}
+html,body{height:100%;}
+body{
+  margin:0; background:var(--bg); color:var(--text);
+  font-family:'Iosevka','SF Mono',ui-monospace,Consolas,monospace;
+  padding-top:env(safe-area-inset-top,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+  display:flex; flex-direction:column; align-items:center;
+}
+
+/* ---- top bar / gear ---- */
+.topbar{
+  position:fixed; top:env(safe-area-inset-top,0px); left:0; right:0;
+  display:flex; justify-content:space-between; align-items:center;
+  padding:1.1rem 1.25rem; z-index:5;
+}
+.brand{font-size:.9rem; color:var(--dim); letter-spacing:.02em;}
+.gear{
+  width:38px; height:38px; border-radius:50%;
+  border:1px solid var(--line); background:var(--panel); color:var(--dim);
+  display:flex; align-items:center; justify-content:center; cursor:pointer; font-size:1.1rem;
+}
+.gear:hover{color:var(--text); border-color:var(--accent);}
+
+/* ---- settings panel ---- */
+.settings{
+  position:fixed; top:calc(env(safe-area-inset-top,0px) + 3.3rem); right:1.25rem;
+  width:300px; max-width:calc(100vw - 2.5rem);
+  background:var(--panel); border:1px solid var(--line); border-radius:12px;
+  padding:1.2rem 1.2rem 1.3rem; z-index:10;
+  box-shadow:0 10px 30px rgba(0,0,0,.35);
+  transform:translateY(-8px) scale(.98); opacity:0; pointer-events:none;
+  transition:transform .15s ease, opacity .15s ease;
+}
+.settings.open{transform:translateY(0) scale(1); opacity:1; pointer-events:auto;}
+.settings h2{font-size:.72rem;color:var(--dim);margin:0 0 1rem;font-weight:600;}
+.row{display:flex;align-items:center;gap:.8rem;margin-bottom:.9rem;}
+.row label{flex:0 0 90px;font-size:.78rem;color:var(--dim);}
+input[type=range]{flex:1;accent-color:var(--accent);}
+.val{flex:0 0 62px;text-align:right;font-variant-numeric:tabular-nums;font-size:.82rem;}
+.settings .note{font-size:.7rem;color:var(--dim);line-height:1.5;margin-top:.6rem;}
+
+/* ---- main stage ---- */
+.stage{
+  flex:1; width:100%; max-width:520px; display:flex; flex-direction:column;
+  align-items:center; justify-content:center; padding:7rem 1.25rem 3rem; text-align:center;
+}
+.stage h1{font-size:1.05rem;font-weight:600;margin:0 0 .4rem;letter-spacing:.01em;}
+.stage p{color:var(--dim);font-size:.82rem;max-width:42ch;line-height:1.5;margin:0 0 2.2rem;}
+
+.bigbtn{
+  width:180px; height:180px; border-radius:50%;
+  background:#000; color:#f2f2f2; border:1px solid #2a2a2a;
+  font-family:inherit; font-size:1rem; font-weight:600; letter-spacing:.02em;
+  cursor:pointer; display:flex; align-items:center; justify-content:center;
+  box-shadow:0 0 0 1px rgba(255,255,255,.04), 0 18px 40px rgba(0,0,0,.5);
+  transition:transform .1s ease, box-shadow .2s ease;
+}
+.bigbtn:hover{box-shadow:0 0 0 1px rgba(79,209,165,.25), 0 18px 40px rgba(0,0,0,.6);}
+.bigbtn:active{transform:scale(.97);}
+.bigbtn.running{
+  background:var(--danger); color:#1a0806; border-color:var(--danger);
+  box-shadow:0 0 0 6px rgba(224,95,79,.15), 0 18px 40px rgba(0,0,0,.5);
+}
+.bigbtn:focus-visible{outline:2px solid var(--accent); outline-offset:4px;}
+
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:.7rem;margin-top:2.2rem;width:100%;max-width:360px;}
+.stat{border:1px solid var(--line);border-radius:8px;padding:.7rem .9rem;background:var(--panel);}
+.stat .n{font-size:1.25rem;font-variant-numeric:tabular-nums;font-weight:600;}
+.stat .l{font-size:.68rem;color:var(--dim);margin-top:.15rem;}
+.flag{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--dim);margin-right:.4rem;}
+.flag.on{background:var(--accent);box-shadow:0 0 6px var(--accent);}
+
+.willalloc{font-size:.72rem;color:var(--dim);margin-top:1rem;}
+#gpuCanvas{display:none;}
+@media (prefers-reduced-motion: reduce){ * { transition:none !important; } }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <span class="brand">Load Bench</span>
+  <button class="gear" id="gearBtn" aria-label="Settings" aria-expanded="false">&#9881;</button>
+</div>
+
+<div class="settings" id="settingsPanel">
+  <h2>Load settings</h2>
+  <div class="row">
+    <label for="ramTarget">RAM target</label>
+    <input type="range" id="ramTarget" min="1" max="64" step="1" value="4">
+    <span class="val" id="ramTargetVal">4 GB</span>
+  </div>
+  <div class="row">
+    <label for="ramRate">Ramp rate</label>
+    <input type="range" id="ramRate" min="1" max="20" step="1" value="4">
+    <span class="val" id="ramRateVal">4 GB/s</span>
+  </div>
+  <div class="row">
+    <label for="gpuIntensity">GPU load</label>
+    <input type="range" id="gpuIntensity" min="1" max="10" step="1" value="4">
+    <span class="val" id="gpuIntensityVal">4 / 10</span>
+  </div>
+  <p class="note">These are the ceilings the big button runs to. High values on a weak machine can make the tab or browser slow to respond — close other important work first.</p>
+</div>
+
+<div class="stage">
+  <h1>Combined RAM + GPU load</h1>
+  <p>Allocates memory and drives the GPU at once, up to the ceilings set in settings. Tap again to stop and release everything.</p>
+
+  <button class="bigbtn" id="mainBtn">Start</button>
+
+  <p class="willalloc" id="willAlloc">Will ramp to 4 GB RAM at 4 GB/s, GPU intensity 4/10</p>
+
+  <div class="stats">
+    <div class="stat"><div class="n" id="ramAllocated">0 GB</div><div class="l">RAM allocated</div></div>
+    <div class="stat"><div class="n" id="gpuFps">0</div><div class="l">GPU frames/sec</div></div>
+  </div>
+  <p class="willalloc" id="statusLine"><span class="flag" id="statusFlag"></span>idle</p>
+</div>
+
+<canvas id="gpuCanvas" width="1024" height="1024"></canvas>
+
+<script>
+(() => {
+  // ---------- settings panel ----------
+  const gearBtn = document.getElementById('gearBtn');
+  const settingsPanel = document.getElementById('settingsPanel');
+  gearBtn.addEventListener('click', () => {
+    const open = settingsPanel.classList.toggle('open');
+    gearBtn.setAttribute('aria-expanded', open);
+  });
+  document.addEventListener('click', (e) => {
+    if (!settingsPanel.contains(e.target) && e.target !== gearBtn && settingsPanel.classList.contains('open')) {
+      settingsPanel.classList.remove('open');
+      gearBtn.setAttribute('aria-expanded', 'false');
+    }
+  });
+
+  const ramTarget = document.getElementById('ramTarget');
+  const ramTargetVal = document.getElementById('ramTargetVal');
+  const ramRate = document.getElementById('ramRate');
+  const ramRateVal = document.getElementById('ramRateVal');
+  const gpuIntensity = document.getElementById('gpuIntensity');
+  const gpuIntensityVal = document.getElementById('gpuIntensityVal');
+  const willAlloc = document.getElementById('willAlloc');
+
+  function refreshPreview(){
+    willAlloc.textContent = 'Will ramp to ' + ramTarget.value + ' GB RAM at ' + ramRate.value + ' GB/s, GPU intensity ' + gpuIntensity.value + '/10';
+  }
+  ramTarget.addEventListener('input', () => { ramTargetVal.textContent = ramTarget.value + ' GB'; refreshPreview(); });
+  ramRate.addEventListener('input', () => { ramRateVal.textContent = ramRate.value + ' GB/s'; refreshPreview(); });
+  gpuIntensity.addEventListener('input', () => { gpuIntensityVal.textContent = gpuIntensity.value + ' / 10'; refreshPreview(); });
+
+  // ---------- shared status ----------
+  const statusLine = document.getElementById('statusLine');
+  const statusFlag = document.getElementById('statusFlag');
+  const mainBtn = document.getElementById('mainBtn');
+  function setStatus(text, on){
+    statusLine.innerHTML = '<span class="flag ' + (on ? 'on' : '') + '" id="statusFlag"></span>' + text;
+  }
+
+  // ---------- RAM stress ----------
+  const ramAllocatedEl = document.getElementById('ramAllocated');
+  let ramChunks = [];
+  let ramAllocatedBytes = 0;
+  let ramTimer = null;
+  const CHUNK_BYTES = 64 * 1024 * 1024;
+
+  function ramTick(){
+    const targetBytes = Number(ramTarget.value) * 1024 * 1024 * 1024;
+    const rateBytesPerTick = Number(ramRate.value) * 1024 * 1024 * 1024 / 5;
+    if (ramAllocatedBytes >= targetBytes) {
+      ramAllocatedEl.textContent = (ramAllocatedBytes / 1073741824).toFixed(2) + ' GB';
+      return;
+    }
+    let toAllocate = Math.min(rateBytesPerTick, targetBytes - ramAllocatedBytes);
+    try {
+      while (toAllocate > 0) {
+        const size = Math.min(CHUNK_BYTES, toAllocate);
+        const buf = new Uint8Array(size);
+        for (let i = 0; i < buf.length; i += 4096) buf[i] = 1;
+        ramChunks.push(buf);
+        ramAllocatedBytes += size;
+        toAllocate -= size;
+      }
+      ramAllocatedEl.textContent = (ramAllocatedBytes / 1073741824).toFixed(2) + ' GB';
+    } catch (e) {
+      setStatus('RAM allocation limit hit — stopped', true);
+      clearInterval(ramTimer);
+      ramTimer = null;
+    }
+  }
+
+  function startRam(){
+    ramTimer = setInterval(ramTick, 200);
+  }
+  function stopRam(){
+    if (ramTimer) clearInterval(ramTimer);
+    ramTimer = null;
+    ramChunks = [];
+    ramAllocatedBytes = 0;
+    ramAllocatedEl.textContent = '0 GB';
+  }
+
+  // ---------- GPU stress ----------
+  const gpuFpsEl = document.getElementById('gpuFps');
+  const canvas = document.getElementById('gpuCanvas');
+  const gl = canvas.getContext('webgl');
+  let gpuRunning = false;
+  let gpuFrame = null;
+  let frameCount = 0, lastFpsTime = 0;
+  let program, posLoc, uTimeLoc, uIterLoc;
+
+  function initGL(){
+    const vsSrc = 'attribute vec2 p; void main(){ gl_Position = vec4(p,0.0,1.0); }';
+    const fsSrc = `
+      precision highp float;
+      uniform float u_time;
+      uniform int u_iter;
+      void main(){
+        vec2 uv = gl_FragCoord.xy / 1024.0;
+        vec2 c = (uv - 0.5) * 3.0;
+        vec2 z = vec2(0.0);
+        float v = 0.0;
+        for (int i = 0; i < 2000; i++){
+          if (i >= u_iter) break;
+          z = vec2(z.x*z.x - z.y*z.y, 2.0*z.x*z.y) + c + sin(u_time*0.3);
+          if (dot(z,z) > 4.0) { v = float(i); break; }
+        }
+        float s = v / float(u_iter);
+        gl_FragColor = vec4(s, s*0.6, 1.0-s, 1.0);
+      }`;
+    function compile(type, src){
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    }
+    program = gl.createProgram();
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(program);
+    gl.useProgram(program);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+    posLoc = gl.getAttribLocation(program, 'p');
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+    uTimeLoc = gl.getUniformLocation(program, 'u_time');
+    uIterLoc = gl.getUniformLocation(program, 'u_iter');
+    gl.viewport(0, 0, 1024, 1024);
+  }
+
+  function gpuLoop(ts){
+    if (!gpuRunning) return;
+    const iters = Number(gpuIntensity.value) * 150;
+    gl.uniform1f(uTimeLoc, ts * 0.001);
+    gl.uniform1i(uIterLoc, iters);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.finish();
+    frameCount++;
+    if (ts - lastFpsTime > 500) {
+      gpuFpsEl.textContent = Math.round(frameCount / ((ts - lastFpsTime) / 1000));
+      frameCount = 0;
+      lastFpsTime = ts;
+    }
+    gpuFrame = requestAnimationFrame(gpuLoop);
+  }
+
+  function startGpu(){
+    if (!gl) { setStatus('WebGL unavailable on this device', false); return; }
+    if (!program) initGL();
+    gpuRunning = true;
+    lastFpsTime = performance.now();
+    gpuFrame = requestAnimationFrame(gpuLoop);
+  }
+  function stopGpu(){
+    gpuRunning = false;
+    if (gpuFrame) cancelAnimationFrame(gpuFrame);
+    gpuFpsEl.textContent = '0';
+  }
+
+  // ---------- combined main button ----------
+  let running = false;
+  mainBtn.addEventListener('click', () => {
+    running = !running;
+    if (running) {
+      mainBtn.textContent = 'Stop';
+      mainBtn.classList.add('running');
+      setStatus('ramping up', true);
+      startRam();
+      startGpu();
+    } else {
+      mainBtn.textContent = 'Start';
+      mainBtn.classList.remove('running');
+      setStatus('idle', false);
+      stopRam();
+      stopGpu();
+    }
+  });
+
+  refreshPreview();
+})();
+</script>
+</body>
+</html>
